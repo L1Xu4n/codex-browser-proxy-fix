@@ -1,6 +1,6 @@
 # 函数与流程
 
-`Repair-CodexBrowserProxy.cmd` 提供双击入口。`Repair-CodexBrowserProxy.ps1` 先调用 `repair.cmd inspect`，发现已有手动代理设置时直接退出。`Resolve-BrowserProxy` 读取传入的 `-Proxy`、Windows 代理设置或当前环境变量，并验证地址为无凭据的本机 HTTP/HTTPS 代理。检查通过后调用 `repair.cmd apply`。
+双击 `repair.cmd` 会启动 `Repair-CodexBrowserProxy.ps1`。该脚本先调用 `repair.cmd inspect`，发现已有手动代理设置时直接退出。`Resolve-BrowserProxy` 读取传入的 `-Proxy`、Windows 代理设置或当前环境变量，并验证地址为无凭据的本机 HTTP/HTTPS 代理。检查通过后调用 `repair.cmd apply`。
 
 `scripts/codex-browser-proxy.mjs` 提供两种入口共用的修复和回滚流程。
 
@@ -17,7 +17,7 @@
 | `hasProxySettings` | 识别本工具标记、旧手动脚本标记及已有的代理变量或代理初始化代码。 |
 | `inspectTarget` | 只读判断未修复、已修复、已回滚或已有手动补丁，并校验恢复文件。 |
 | `targetIdentity` | 将恢复记录绑定到一个规范化的运行时路径，防止跨目录搬用备份。 |
-| `buildBrowserServiceSource` | 确认新版服务导出 `handleRpc`，再加入读取代理环境和配置本机直连的代码。 |
+| `buildBrowserServiceSource` | 确认新版服务导出 `handleRpc`，再生成代理配置，兼容 Node 客户端使用的两种 IPv6 回环地址写法。 |
 | `buildPatchedSource` | 按布局生成对应补丁，保留原代码及换行风格。 |
 | `checkLauncher` | 检查目标 Node 的代理能力，并只解析生成文件的语法。 |
 | `probeProxy` | 测试指定的本机端口能否建立 TCP 连接；不验证账号，也不发送网页数据。 |
@@ -27,7 +27,7 @@
 | `performApply` | `applyFix` 内部步骤，在加锁后重新读取并验证目标。 |
 | `rollbackFix` | 只恢复有完整、匹配校验记录的同版本备份。 |
 | `performRollback` | `rollbackFix` 内部步骤，恢复已验证的备份字节并保留恢复记录。 |
-| `main` | 解析命令参数；不写命令时默认执行只读检查。 |
+| `main` | 解析命令参数。使用 `repair.cmd inspect` 可执行只读检查。 |
 
 ## 代理配置位置
 

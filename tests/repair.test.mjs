@@ -152,6 +152,7 @@ test('native browser-service patch can be applied, repeated, and rolled back', a
   const patched = inspectTarget(target);
   assert.equal(patched.status, 'applied');
   assert.match(patched.source, /setGlobalProxyFromEnv/);
+  assert.match(patched.source, /NO_PROXY: .*'::1', '\[::1\]'/);
   assert.ok(patched.source.endsWith(original.toString()));
   assert.equal((await applyFix(target, options())).status, 'already-applied');
   assert.equal((await rollbackFix(target)).status, 'restored-restart-required');

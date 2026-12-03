@@ -145,7 +145,7 @@ function targetIdentity(target) {
   return sha256(process.platform === 'win32' ? path.toLowerCase() : path);
 }
 
-// Build the native browser service proxy preamble, preserving existing environment preferences.
+// Preserve proxy preferences and cover both IPv6 loopback forms used by Node clients.
 function buildBrowserServiceSource(source, proxy, newline) {
   if (!/\bexport\s*\{[^}]*\bhandleRpc\s*[,}]/.test(source)) {
     throw new Error('Unsupported browser service structure. Review this version manually before patching.');
@@ -162,7 +162,7 @@ function buildBrowserServiceSource(source, proxy, newline) {
     'configureCodexBrowserProxy({',
     '  HTTP_PROXY: codexBrowserHttpProxy || codexBrowserProxy,',
     '  HTTPS_PROXY: codexBrowserProxy,',
-    "  NO_PROXY: [codexBrowserEnvironment.no_proxy || codexBrowserEnvironment.NO_PROXY, 'localhost', '127.0.0.1', '[::1]'].filter(Boolean).join(','),",
+    "  NO_PROXY: [codexBrowserEnvironment.no_proxy || codexBrowserEnvironment.NO_PROXY, 'localhost', '127.0.0.1', '::1', '[::1]'].filter(Boolean).join(','),",
     '});',
     END,
   ].join(newline);

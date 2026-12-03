@@ -54,7 +54,7 @@
 
 ## 双击修复
 
-先保存正在进行的任务并保持代理软件运行，然后双击 `Repair-CodexBrowserProxy.cmd`。它先检查 Codex 的运行时，再读取 Windows 中已启用的代理设置，找不到时使用当前 `HTTPS_PROXY` 或 `HTTP_PROXY`。代理须为带明确端口的本机 HTTP 或 mixed 代理。成功后完整退出并重新打开 Codex。
+先保存正在进行的任务并保持代理软件运行，然后双击 `repair.cmd`。它先检查 Codex 的运行时，再读取 Windows 中已启用的代理设置，找不到时使用当前 `HTTPS_PROXY` 或 `HTTP_PROXY`。代理须为带明确端口的本机 HTTP 或 mixed 代理。成功后完整退出并重新打开 Codex。
 
 如果检测到已有手动代理设置，窗口会提示并保留原文件。需要手动指定端口时，可在仓库目录运行下面的命令，将 `7890` 换成实际端口。
 
@@ -175,10 +175,9 @@ npm test
 
 | 文件 | 用途 |
 | --- | --- |
-| `Repair-CodexBrowserProxy.cmd` | 双击打开修复窗口 |
+| `repair.cmd` | 双击启动自动修复，或通过参数执行命令行操作 |
 | `Repair-CodexBrowserProxy.ps1` | 读取本机代理并调用命令行工具 |
 | `scripts/codex-browser-proxy.mjs` | 检查、修复、备份校验和回滚 |
-| `repair.cmd` | 使用已有运行时启动工具 |
 | `tests/repair.test.mjs` | 隔离环境的保护措施测试 |
 | `docs/functions.md` | 函数作用及执行流程 |
 | `.github/workflows/test.yml` | Windows 自动测试 |
