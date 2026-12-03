@@ -1,5 +1,13 @@
 @echo off
 setlocal
+rem A double-click starts automatic repair; an explicit command runs the CLI.
+if not "%~1"=="" goto cli
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Repair-CodexBrowserProxy.ps1"
+set "repair_exit_code=%errorlevel%"
+pause
+exit /b %repair_exit_code%
+
+:cli
 rem Prefer the Node runtime already bundled with Codex; it only runs this utility.
 set "REPAIR_NODE="
 for /d %%R in ("%LOCALAPPDATA%\OpenAI\Codex\runtimes\cua_node\*") do (

@@ -10,7 +10,11 @@ import { parseArgs } from 'node:util';
 
 const BEGIN = '// BEGIN codex-browser-proxy-fix';
 const END = '// END codex-browser-proxy-fix';
-const ENV_KEYS = /\b(?:NODE_USE_ENV_PROXY|HTTP_PROXY|HTTPS_PROXY|http_proxy|https_proxy|NO_PROXY|no_proxy)\b/;
+const MANUAL_BROWSER_PROXY = '// BEGIN Codex browser proxy repair';
+const PROXY_SETTINGS = /\b(?:NODE_USE_ENV_PROXY|HTTP_PROXY|HTTPS_PROXY|http_proxy|https_proxy|NO_PROXY|no_proxy|setGlobalProxyFromEnv)\b/;
+const LEGACY_LAUNCHER = ['bin', 'node_modules', '@oai', 'cua-repl', 'bin', 'cua-repl.mjs'];
+const NATIVE_LAUNCHER = ['bin', 'node_repl.exe'];
+const BROWSER_SERVICE = ['bin', 'node_modules', '@oai', 'browser-desktop', 'scripts', 'browser-service.mjs'];
 
 // Compute a content fingerprint used to detect edits and verify backups.
 export function sha256(value) {
@@ -47,7 +51,14 @@ function samePath(left, right) {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
-// Resolve only manifest-declared, existing launchers inside the expected runtime root.
+// Verify that a bundled file resolves to its expected on-disk path within the runtime.
+function resolveRuntimeFile(expectedPath) {
+  const path = realpathSync(expectedPath);
+  if (!samePath(path, expectedPath)) throw new Error('Bundled file resolves outside its expected runtime path.');
+  return path;
+}
+
+// Resolve the target file for a legacy launcher or native browser service in the manifest.
 export function findTarget({ codexHome = join(homedir(), '.codex'), localAppData = process.env.LOCALAPPDATA, manifestPath } = {}) {
   if (!localAppData) throw new Error('LOCALAPPDATA is unavailable; run this tool on Windows.');
   const runtimeRoot = realpathSync(join(localAppData, 'OpenAI', 'Codex', 'runtimes', 'cua_node'));
@@ -60,20 +71,28 @@ export function findTarget({ codexHome = join(homedir(), '.codex'), localAppData
   for (const manifest of manifests) {
     const server = JSON.parse(readText(manifest)).mcpServers?.cua_repl;
     if (!server || server.enabled === false) continue;
-    if (typeof server.command !== 'string' || !isAbsolute(server.command) || !Array.isArray(server.args) || server.args.length !== 1 || typeof server.args[0] !== 'string' || !isAbsolute(server.args[0])) {
+    if (typeof server.command !== 'string' || !isAbsolute(server.command) || !Array.isArray(server.args) || server.args.length !== 1 || typeof server.args[0] !== 'string') {
       throw new Error(`Unsupported CUA manifest layout: ${manifest}`);
     }
-    const launcher = realpathSync(server.args[0]);
-    const parts = relative(runtimeRoot, launcher).split(sep);
-    if (parts.length !== 7 || !/^[a-zA-Z0-9_-]+$/.test(parts[0]) || parts.slice(1).join('/') !== 'bin/node_modules/@oai/cua-repl/bin/cua-repl.mjs') {
+    const [argument] = server.args;
+    const native = argument === '--require-browser-access' && samePath(basename(server.command), 'node_repl.exe');
+    if (!native && !isAbsolute(argument)) throw new Error(`Unsupported CUA manifest layout: ${manifest}`);
+
+    const entry = realpathSync(native ? server.command : argument);
+    const [version, ...parts] = relative(runtimeRoot, entry).split(sep);
+    const expectedEntry = native ? NATIVE_LAUNCHER : LEGACY_LAUNCHER;
+    if (!/^[a-zA-Z0-9_-]+$/.test(version) || !samePath(parts.join('/'), expectedEntry.join('/'))) {
       throw new Error('Launcher is outside the expected runtime layout; refusing to patch it.');
     }
-    const node = realpathSync(server.command);
-    const expectedNode = realpathSync(join(runtimeRoot, parts[0], 'bin', 'node.exe'));
-    if (!samePath(node, expectedNode)) throw new Error('Node and launcher do not belong to the same runtime.');
-    const nodeRelative = relative(runtimeRoot, node);
-    if (nodeRelative.startsWith(`..${sep}`) || isAbsolute(nodeRelative)) throw new Error('Node resolves outside the runtime root.');
-    if (!targets.some(target => samePath(target.launcher, launcher))) targets.push({ launcher, node, manifest });
+
+    const runtime = join(runtimeRoot, version);
+    const node = resolveRuntimeFile(join(runtime, 'bin', 'node.exe'));
+    if (!native && !samePath(realpathSync(server.command), node)) throw new Error('Node and launcher do not belong to the same runtime.');
+    const launcher = native ? resolveRuntimeFile(join(runtime, ...BROWSER_SERVICE)) : entry;
+    if (targets.some(target => samePath(target.launcher, launcher))) continue;
+    const target = { launcher, node, manifest };
+    if (native) target.layout = 'browser-service';
+    targets.push(target);
   }
   if (targets.length !== 1) throw new Error(`Found ${targets.length} distinct targets. Use --manifest with the verified active .mcp.json; do not guess the newest directory.`);
   return targets[0];
@@ -86,6 +105,11 @@ function recoveryPaths(target) {
     state: `${target.launcher}.codex-browser-proxy-fix.json`,
     lock: `${target.launcher}.codex-browser-proxy-fix.lock`,
   };
+}
+
+// Detect proxy settings from any installation so existing changes are left in place.
+function hasProxySettings(source) {
+  return source.includes(BEGIN) || source.includes(END) || source.includes(MANUAL_BROWSER_PROXY) || PROXY_SETTINGS.test(source);
 }
 
 // Classify the current file and verify every existing recovery record before writing.
@@ -111,7 +135,7 @@ export function inspectTarget(target, { allowLock = false } = {}) {
     if (currentHash === state.originalSha256) return { status: 'restored', source, currentHash, paths, state, backupBytes };
     throw new Error('Launcher changed after the backup/patch. Refusing to overwrite another edit.');
   }
-  if (source.includes(BEGIN) || source.includes(END) || ENV_KEYS.test(source)) return { status: 'unmanaged-proxy-settings', source, currentHash, paths };
+  if (hasProxySettings(source)) return { status: 'unmanaged-proxy-settings', source, currentHash, paths };
   return { status: 'unpatched', source, currentHash, paths };
 }
 
@@ -121,25 +145,57 @@ function targetIdentity(target) {
   return sha256(process.platform === 'win32' ? path.toLowerCase() : path);
 }
 
-// Add only an environment block to the supported launcher, preserving all original code.
-export function buildPatchedSource(source, proxy) {
+// Preserve proxy preferences and cover both IPv6 loopback forms used by Node clients.
+function buildBrowserServiceSource(source, proxy, newline) {
+  if (!/\bexport\s*\{[^}]*\bhandleRpc\s*[,}]/.test(source)) {
+    throw new Error('Unsupported browser service structure. Review this version manually before patching.');
+  }
+  const block = [
+    BEGIN,
+    '// Prefer the runtime proxy environment and keep loopback traffic direct.',
+    "import { setGlobalProxyFromEnv as configureCodexBrowserProxy } from 'node:http';",
+    "import { env as codexBrowserEnvironment } from 'node:process';",
+    '',
+    'const codexBrowserHttpProxy = codexBrowserEnvironment.http_proxy || codexBrowserEnvironment.HTTP_PROXY;',
+    'const codexBrowserHttpsProxy = codexBrowserEnvironment.https_proxy || codexBrowserEnvironment.HTTPS_PROXY;',
+    `const codexBrowserProxy = codexBrowserHttpsProxy || codexBrowserHttpProxy || ${JSON.stringify(proxy)};`,
+    'configureCodexBrowserProxy({',
+    '  HTTP_PROXY: codexBrowserHttpProxy || codexBrowserProxy,',
+    '  HTTPS_PROXY: codexBrowserProxy,',
+    "  NO_PROXY: [codexBrowserEnvironment.no_proxy || codexBrowserEnvironment.NO_PROXY, 'localhost', '127.0.0.1', '::1', '[::1]'].filter(Boolean).join(','),",
+    '});',
+    END,
+  ].join(newline);
+  return `${block}${newline}${newline}${source}`;
+}
+
+// Add the matching proxy block to the supported entry without rewriting its original code.
+export function buildPatchedSource(source, proxy, layout) {
   const normalizedProxy = parseProxy(proxy);
-  if (source.includes(BEGIN) || source.includes(END) || ENV_KEYS.test(source)) throw new Error('Existing proxy code requires manual review; it will not be replaced.');
+  if (hasProxySettings(source)) throw new Error('Existing proxy code requires manual review; it will not be replaced.');
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  if (layout === 'browser-service') return buildBrowserServiceSource(source, normalizedProxy, newline);
+
   const importLine = 'import * as cua_repl from "@oai/cua-repl";';
   if (source.split(importLine).length !== 2 || source.split('await cua_repl.launch();').length !== 2 || !source.startsWith('#!/usr/bin/env node')) {
     throw new Error('Unsupported launcher structure. Review this version manually before patching.');
   }
-  const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const env = { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: normalizedProxy, HTTPS_PROXY: normalizedProxy, http_proxy: normalizedProxy, https_proxy: normalizedProxy, NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1' };
   const block = [BEGIN, '// Local transport workaround; identity, TLS, and permission checks remain unchanged.', `Object.assign(process.env, ${JSON.stringify(env, null, 2)});`, END].join('\n').replaceAll('\n', newline);
   return source.replace(importLine, `${importLine}${newline}${newline}${block}`);
 }
 
-// Check the actual bundled Node capability and parse the proposed file without running it.
-export function checkLauncher(node, source) {
-  const help = execFileSync(node, ['--help'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
-  if (!help.includes('--use-env-proxy')) throw new Error('The bundled Node does not advertise --use-env-proxy; this workaround is not supported.');
-  execFileSync(node, ['--input-type=module', '--check'], { input: source, encoding: 'utf8', timeout: 10000, windowsHide: true });
+// Check the bundled Node support for the selected patch and parse it without starting the service.
+export function checkLauncher(node, source, layout) {
+  const options = { encoding: 'utf8', timeout: 10000, windowsHide: true };
+  if (layout === 'browser-service') {
+    const support = execFileSync(node, ['-p', "typeof require('node:http').setGlobalProxyFromEnv"], options);
+    if (support.trim() !== 'function') throw new Error('The bundled Node does not provide node:http setGlobalProxyFromEnv.');
+  } else {
+    const help = execFileSync(node, ['--help'], options);
+    if (!help.includes('--use-env-proxy')) throw new Error('The bundled Node does not advertise --use-env-proxy; this workaround is not supported.');
+  }
+  execFileSync(node, ['--input-type=module', '--check'], { ...options, input: source });
 }
 
 // Test only the explicitly selected local proxy port; never send credentials or page data.
@@ -211,8 +267,8 @@ export async function applyFix(target, { proxy, dryRun = false, validate = check
       return { status: 'already-applied', changed: false };
     }
     if (current.status === 'unmanaged-proxy-settings') throw new Error('An existing manual/foreign proxy patch was found. Preserve it; do not apply this tool over it.');
-    const patched = buildPatchedSource(current.source, normalizedProxy);
-    validate(target.node, patched);
+    const patched = buildPatchedSource(current.source, normalizedProxy, target.layout);
+    validate(target.node, patched, target.layout);
     if (dryRun) return { status: 'dry-run', changed: false, proxy: normalizedProxy };
     await probe(normalizedProxy);
     if (sha256(readFileSync(target.launcher)) !== current.currentHash) throw new Error('Launcher changed during validation.');

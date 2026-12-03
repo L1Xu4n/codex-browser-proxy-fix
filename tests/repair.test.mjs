@@ -132,6 +132,33 @@ test('apply is idempotent and rollback restores exact original bytes', async t =
   assert.equal(inspectTarget(f.target).state.proxy, 'http://127.0.0.1:7897');
 });
 
+// Exercise the native manifest and verify that rollback preserves the minified service bytes.
+test('native browser-service patch can be applied, repeated, and rolled back', async t => {
+  const f = fixture(t);
+  const bin = join(f.target.node, '..');
+  const command = join(bin, 'node_repl.exe');
+  const serviceDirectory = join(bin, 'node_modules', '@oai', 'browser-desktop', 'scripts');
+  const launcher = join(serviceDirectory, 'browser-service.mjs');
+  const original = Buffer.from('const f=()=>null;export{f as handleRpc};\r\n');
+  mkdirSync(serviceDirectory, { recursive: true });
+  writeFileSync(command, 'fixture placeholder; never executed');
+  writeFileSync(launcher, original);
+  writeFileSync(f.target.manifest, JSON.stringify({ mcpServers: { cua_repl: { command, args: ['--require-browser-access'] } } }));
+
+  const target = findTarget(f);
+  assert.equal(target.launcher, launcher);
+  assert.equal(target.node, f.target.node);
+  assert.equal((await applyFix(target, options())).status, 'applied-restart-required');
+  const patched = inspectTarget(target);
+  assert.equal(patched.status, 'applied');
+  assert.match(patched.source, /setGlobalProxyFromEnv/);
+  assert.match(patched.source, /NO_PROXY: .*'::1', '\[::1\]'/);
+  assert.ok(patched.source.endsWith(original.toString()));
+  assert.equal((await applyFix(target, options())).status, 'already-applied');
+  assert.equal((await rollbackFix(target)).status, 'restored-restart-required');
+  assert.deepEqual(readFileSync(launcher), original);
+});
+
 // Changing the endpoint requires a visible rollback step, not a silent overwrite.
 test('applied proxy cannot be silently replaced', async t => {
   const f = fixture(t);
